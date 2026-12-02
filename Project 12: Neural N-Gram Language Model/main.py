@@ -1,6 +1,6 @@
 import numpy as np
 
-# 1. FIX SOFTMAX (Make it row-wise per sample)
+
 def softmax(x):
   e_x = np.exp(x - np.max(x, axis=-1, keepdims=True))
   return e_x / e_x.sum(axis=-1, keepdims=True)
@@ -37,7 +37,6 @@ class Adam:
 
 
 
-# --- (Keep your helper functions: softmax, cross_entropy_loss, ReLu, dReLu, Adam) ---
 
 text = "hello lucas. hello lucas. hello lancelot. hello lucas. "
 
