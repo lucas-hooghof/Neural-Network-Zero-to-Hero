@@ -60,7 +60,8 @@ for i in range(50000):
     B2 = B2 - learning_rate * dB2
     B3 = B3 - learning_rate * dB3
 
-
+loss,Z1,Z2,Y_pred,A1,A2 = forward()
+assert loss < 0.01
 A1_test = ReLu((XTest @ W1) + B1)
 A2_test = ReLu((A1_test @ W2) + B2)
 Z = (A2_test @ W3) + B3

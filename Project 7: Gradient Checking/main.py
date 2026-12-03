@@ -30,23 +30,37 @@ dW1 = X.T @ dZ1
 dB1 = np.sum(dZ1, axis=0, keepdims=True)
 
 
-eps = 1e-5
-num_dW1 = np.zeros_like(W1)
+def check_gradient(param, grad, name, eps=1e-5):
+    num_grad = np.zeros_like(param)
+    it = np.nditer(param, flags=["multi_index"], op_flags=["readwrite"])
 
-for i in range(W1.shape[0]):
-    for j in range(W1.shape[1]):
-        orig_val = W1[i, j]
+    while not it.finished:
+        idx = it.multi_index
+        orig_val = param[idx]
 
-        W1[i, j] = orig_val + eps
+        param[idx] = orig_val + eps
         loss_plus, _ = forward_loss(X, Y, W1, B1, W2, B2)
 
-        W1[i, j] = orig_val - eps
+        param[idx] = orig_val - eps
         loss_minus, _ = forward_loss(X, Y, W1, B1, W2, B2)
 
-        num_dW1[i, j] = (loss_plus - loss_minus) / (2 * eps)
-        W1[i, j] = orig_val 
+        num_grad[idx] = (loss_plus - loss_minus) / (2 * eps)
+        param[idx] = orig_val
+        it.iternext()
 
-rel_error = np.linalg.norm(dW1 - num_dW1) / (
-    np.linalg.norm(dW1) + np.linalg.norm(num_dW1)
-)
-print(f"Relative Error for W1: {rel_error:.12e}")
+    rel_error = np.linalg.norm(grad - num_grad) / (
+        np.linalg.norm(grad) + np.linalg.norm(num_grad)
+    )
+    assert rel_error < 1e-7, f"Gradient check failed for {name}: {rel_error}"
+    print(f"Relative Error for {name}: {rel_error:.12e}")
+
+
+params = [
+    (W1, dW1, "W1"),
+    (B1, dB1, "B1"),
+    (W2, dW2, "W2"),
+    (B2, dB2, "B2"),
+]
+
+for param, grad, name in params:
+    check_gradient(param, grad, name)
