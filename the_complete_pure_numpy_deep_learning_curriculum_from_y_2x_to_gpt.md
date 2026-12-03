@@ -593,12 +593,18 @@ Each project follows the same three-part structure:
 
   * **Test Values:** Confirm `Relative Error < 1e-7` for $\mathbf{G}_Q, \mathbf{G}_K, \mathbf{G}_V$ and `np.allclose(np.triu(A, k=1), 0.0)`.
 
-### Project 15: Single-Head Self-Attention & Associative Recall
+### Project 15: Single-Head Self-Attention, Positional Embeddings & Associative Recall
 
-* **New Concept:** Learnable $\mathbf{W}_Q, \mathbf{W}_K, \mathbf{W}_V$ projections and training a self-attention model to dynamically retrieve information across arbitrary distances.
+* **New Concept:** Combining learnable $\mathbf{W}_Q, \mathbf{W}_K, \mathbf{W}_V$ projections with **Positional Embeddings** so that a self-attention model can perceive token order and dynamically retrieve information across arbitrary distances.
 
 * **Deep-Dive Theory:**
-  We connect learnable projection matrices $\mathbf{W}_Q, \mathbf{W}_K, \mathbf{W}_V \in \mathbb{R}^{d_{\text{model}} \times d_k}$ to scaled dot-product attention:
+  Raw self-attention is permutation-equivariant—without position information, `[1, 4, 2, 0, 3, 4]` looks identical to `[4, 3, 2, 1, 0, 4]` from the perspective of content alone. To solve this, we introduce a learnable **Positional Embedding** table $\mathbf{P} \in \mathbb{R}^{T_{\max} \times d_{\text{model}}}$ for positions `0, 1, ..., T-1` and add it directly to the token embeddings:
+
+  $$
+  \mathbf{X} = \mathbf{E}[\mathbf{X}_{\text{ids}}] + \mathbf{P}[0:T] \in \mathbb{R}^{B \times T \times d_{\text{model}}}
+  $$
+
+  We then project $\mathbf{X}$ into Queries, Keys, and Values using learnable projection matrices $\mathbf{W}_Q, \mathbf{W}_K, \mathbf{W}_V \in \mathbb{R}^{d_{\text{model}} \times d_k}$:
 
   $$
   \mathbf{Q} = \mathbf{X}\mathbf{W}_Q, \quad \mathbf{K} = \mathbf{X}\mathbf{W}_K, \quad \mathbf{V} = \mathbf{X}\mathbf{W}_V
@@ -610,15 +616,21 @@ Each project follows the same three-part structure:
 
   * **Value (**$\mathbf{V}$**):** *"If we match, here is the content I pass forward."*
 
-  During backprop, the input gradient sums contributions from all three paths:
+  During backprop, the input gradient sums contributions from all three projection paths:
 
   $$
   \mathbf{G}_X = \mathbf{G}_Q \mathbf{W}_Q^T + \mathbf{G}_K \mathbf{W}_K^T + \mathbf{G}_V \mathbf{W}_V^T
   $$
 
+  Because $\mathbf{X}$ is the sum of token and positional embeddings, $\mathbf{G}_X$ splits during the backward pass: token embedding gradients accumulate via `np.add.at`, while positional gradients sum across the batch dimension $B$:
+
+  $$
+  \nabla_{\mathbf{P}} \mathcal{L} = \sum_{b=1}^{B} \mathbf{G}_{X, b}
+  $$
+
 * **Project Specification:**
 
-  * **What the script should do:** Build a self-contained single-head attention model (`Embedding` + `CausalSelfAttention` + `Linear`) and train it on **Associative Recall**: locate marker token `4` earlier in the sequence and output whichever token came right after it.
+  * **What the script should do:** Build a self-contained single-head attention model (`TokenEmbedding` + `PositionalEmbedding` + `CausalSelfAttention` + `Linear`) and train it on **Associative Recall**: locate marker token `4` earlier in the sequence and output whichever token came right after it. *(Note: Adding a residual connection $\mathbf{O}_{\text{res}} = \mathbf{X} + \mathbf{O}$ or a small hidden MLP layer before the final classifier helps single-layer attention route position-shifted matches cleanly.)*
 
   * **Training Data:** 500 random sequences of length 6 from `{0, 1, 2, 3, 4}` where `4` appears once at index `0, 1, 2, or 3` and again at index `5`. Example: `[1, 4, 2, 0, 3, 4]` $\to$ target at index `5` is `2`.
 
@@ -628,33 +640,32 @@ Each project follows the same three-part structure:
 
     2. `[2, 1, 4, 0, 3, 4]` $\to$ Expected prediction at final step: `0`.
 
-### Project 16: Positional Embeddings & Multi-Head Attention (MHA)
+### Project 16: Multi-Head Attention (MHA) & Parallel Subspaces
 
-* **New Concept:** Teaching the Transformer token order via Positional Embeddings, and running $H$ attention heads in parallel via 4D tensor reshaping.
+* **New Concept:** Running $H$ attention heads in parallel via 4D tensor reshaping and combining their outputs through an output projection matrix $\mathbf{W}_O$.
 
 * **Deep-Dive Theory:**
+  A single attention head can only focus on one type of relationship at a time (e.g., looking at the immediate previous token). **Multi-Head Attention (MHA)** splits the $d_{\text{model}}$-dimensional representation into $H$ smaller subspaces (each of dimension $d_k = d_{\text{model}} / H$), allowing the model to attend to multiple relationships simultaneously (e.g., syntax, local neighbors, and long-range references):
 
-  1. **Positional Embeddings:** Self-attention is permutation-equivariant—without position info, `[A, B, C]` looks identical to `[C, B, A]` when querying from the end. GPT creates a learnable position table $\mathbf{P} \in \mathbb{R}^{T_{\max} \times d_{\text{model}}}$ for positions `0, 1, ..., T-1` and adds it to the token embeddings:
+  1. Project $\mathbf{X}$ to $\mathbf{Q}, \mathbf{K}, \mathbf{V}$ of shape $(B, T, d_{\text{model}})$.
+
+  2. Reshape each to $(B, T, H, d_k)$ and transpose axes `(0, 2, 1, 3)` $\to$ $(B, H, T, d_k)$.
+
+  3. Run batched scaled dot-product causal attention (NumPy broadcasts `@` across both $B$ and $H$ automatically!):
 
      $$
-     \mathbf{H}_0 = \mathbf{E}[\mathbf{X}] + \mathbf{P}[0:T]
+     \mathbf{A} = \text{Softmax}\left(\frac{\mathbf{Q}\mathbf{K}^T}{\sqrt{d_k}} + \mathbf{M}\right), \quad \mathbf{O}_{\text{heads}} = \mathbf{A}\mathbf{V} \in \mathbb{R}^{B \times H \times T \times d_k}
      $$
 
-     *(During backprop,* $\nabla_{\mathbf{P}} \mathcal{L}$ *sums the upstream gradient across the batch dimension* $B$*).*
+  4. Transpose back `(0, 2, 1, 3)` $\to$ $(B, T, H, d_k)$, reshape to $(B, T, d_{\text{model}})$, and mix the heads together using a learnable output projection matrix $\mathbf{W}_O \in \mathbb{R}^{d_{\text{model}} \times d_{\text{model}}}$:
 
-  2. **Multi-Head Attention (MHA):** Multiple heads ($H$ heads, each of dimension $d_k = d_{\text{model}} / H$) allow the model to attend to multiple relationships simultaneously (e.g., syntax, local neighbors, long-range references):
-
-     * Project $\mathbf{Q}, \mathbf{K}, \mathbf{V}$ to shape $(B, T, d_{\text{model}})$.
-
-     * Reshape to $(B, T, H, d_k)$ and transpose axes `(0, 2, 1, 3)` $\to$ $(B, H, T, d_k)$.
-
-     * Run batched scaled dot-product causal attention (NumPy broadcasts `@` across both $B$ and $H$ automatically!).
-
-     * Transpose back `(0, 2, 1, 3)` $\to$ $(B, T, H, d_k)$, reshape to $(B, T, d_{\text{model}})$, and multiply by output projection matrix $\mathbf{W}_O \in \mathbb{R}^{d_{\text{model}} \times d_{\text{model}}}$.
+     $$
+     \mathbf{O} = \mathbf{O}_{\text{concat}} \mathbf{W}_O
+     $$
 
 * **Project Specification:**
 
-  * **What the script should do:** Build a self-contained model with `PositionalEmbedding` and `MultiHeadAttention` and train it to **Reverse a Sequence** (a task impossible without positional awareness).
+  * **What the script should do:** Build a self-contained model with `TokenEmbedding`, `PositionalEmbedding`, and `MultiHeadAttention` ($H = 2$ or $4$ heads) and train it to **Reverse a Sequence**.
 
   * **Training Data:** 500 sequences of length 7: `[a, b, c, SEP, c, b, a]` where `a, b, c` $\in \{0, 1, 2, 3\}$ and `SEP = 4`. Compute loss only on the last 3 positions.
 
