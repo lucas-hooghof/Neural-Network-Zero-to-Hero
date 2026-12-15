@@ -702,13 +702,21 @@ Each project follows the same three-part structure:
   \mathbf{x}_2 = \mathbf{x}_1 + \text{FFN}(\text{LayerNorm}_2(\mathbf{x}_1))
   $$
 
+  Why is the FFN essential here? Attention can route tokens together, while the non-linear GELU MLP computes logical rules on those combined features—such as computing carry-overs or modular arithmetic across attended digits.
+
 * **Project Specification:**
 
-  * **What the script should do:** Write a standalone script implementing a complete Pre-LN Transformer Decoder Block (`LayerNorm` + `MHA` + Residual + `LayerNorm` + `GELU FFN` + Residual) and verify its entire end-to-end analytical backward pass against finite differences.
+  * **What the script should do:** Build a standalone 1-block Transformer model (`TokenEmbedding` + `PositionalEmbedding` + `TransformerDecoderBlock` with $d_{\text{model}} = 32, H = 4$ + `Linear` output head) and train it to perform **2-Digit Modular Addition** (`(a + b) mod 10`).
 
-  * **Training Data:** Random input $\mathbf{X} \in \mathbb{R}^{2 \times 5 \times 16}$ ($H=4$ heads) passed through one Transformer block with MSE loss.
+  * **Training Data:** All 100 possible 4-token equations formatted as `[a, PLUS, b, EQUALS]` $\to$ target `c`, where $a, b \in \{0..9\}$, `PLUS = 10`, `EQUALS = 11`, and $c = (a + b) \bmod 10$ (vocabulary size $V = 12$). Compute Cross-Entropy loss at the final token position (`EQUALS`) and train with Adam.
 
-  * **Test Values:** Confirm `Relative Error < 1e-7` with respect to input $\mathbf{X}$ and internal parameters.
+  * **Test Values:** Hold out 15 equations from training (e.g., `[7, 10, 8, 11]` and `[9, 10, 4, 11]`) and verify that the trained Transformer block generalizes to unseen pairs:
+
+    1. Input `[7, 10, 8, 11]` (`7 + 8 =`) $\to$ Predicted next token: `5`.
+
+    2. Input `[9, 10, 4, 11]` (`9 + 4 =`) $\to$ Predicted next token: `3`.
+
+    3. Achieve $> 95\%$ accuracy on the held-out test equations.
 
 ### Project 18: Full GPT Architecture, Weight Tying & LR Scheduling
 
@@ -732,19 +740,27 @@ Each project follows the same three-part structure:
 
        *(Why? Tokens with similar meanings should have similar rows in* $\mathbf{E}$ *both when entering the network and when predicting output probabilities! During backprop, remember to add the gradient* $\mathbf{G}_Z^T \mathbf{H}_{\text{norm}}$ *into* $\nabla_{\mathbf{E}}\mathcal{L}$ *alongside the embedding lookup gradient).*
 
-  2. **Learning Rate Schedule:** Transformers destabilize if Adam takes large steps on step 1 when gradients are noisy. Linearly warm up $\eta$ from $0$ to $\eta_{\max}$ over the first 5% of steps, then decay smoothly with a cosine curve:
+  2. **Learning Rate Schedule:** Deep stacked Transformers destabilize if Adam takes large steps on step 1 when gradients are noisy. Linearly warm up $\eta$ from $0$ to $\eta_{\max}$ over the first 5% of steps, then decay smoothly with a cosine curve:
 
      $$
      \eta_t = \eta_{\min} + \frac{1}{2}(\eta_{\max} - \eta_{\min})\left(1 + \cos\left(\pi \frac{t - t_{\text{warmup}}}{t_{\text{total}} - t_{\text{warmup}}}\right)\right)
      $$
 
+  Why stack multiple blocks? A 1-block model struggles with multi-hop reasoning (like sorting a shuffled list), because Layer 1 must first compare relative positions and values, while Layer 2 routes the sorted tokens into output positions sequentially.
+
 * **Project Specification:**
 
-  * **What the script should do:** Write a standalone script implementing the complete multi-layer GPT forward/backward pass and cosine warmup schedule, and run a full-model finite-difference gradient check (including the tied embedding weights $\mathbf{E}$) on a tiny configuration ($L=2, H=2, d_{\text{model}}=8, V=6$).
+  * **What the script should do:** Build a complete, multi-layer GPT model ($L = 2$ stacked Transformer blocks, $H = 4$ heads, $d_{\text{model}} = 32$, tied embedding matrix $\mathbf{E}$, and cosine warmup LR schedule) and train it autoregressively to **Sort Sequences of Numbers** in ascending order.
 
-  * **Training Data:** Random integer token batch $\mathbf{X} \in \{0..5\}^{2 \times 4}$ and shifted target $\mathbf{Y} \in \{0..5\}^{2 \times 4}$ with Cross-Entropy loss.
+  * **Training Data:** 1,000 sequences of length 9 formatted as `[x1, x2, x3, x4, SEP, y1, y2, y3, y4]`, where $x_1 \dots x_4$ are 4 distinct random digits sampled from $\{0..7\}$, `SEP = 8`, and $y_1 < y_2 < y_3 < y_4$ is the sorted sequence (vocabulary size $V = 9$). Train with shifted next-token Cross-Entropy loss across the sorted output positions.
 
-  * **Test Values:** Confirm `Relative Error < 1e-7` for $\mathbf{E}$, $\mathbf{P}$, and all block parameters, and verify that the scheduler rises linearly during warmup and decays smoothly to $\eta_{\min}$.
+  * **Test Values:**
+
+    1. **Autoregressive Sorting:** Feed unseen prompts ending in `SEP` (`8`) and greedily generate 4 tokens (`argmax`):
+       * Prompt `[6, 1, 7, 3, 8]` $\to$ Expected generated output: `[1, 3, 6, 7]`.
+       * Prompt `[5, 0, 2, 4, 8]` $\to$ Expected generated output: `[0, 2, 4, 5]`.
+
+    2. **Accuracy & Schedule Check:** Achieve $> 95\%$ exact sequence match on 100 unseen test lists, and verify that the learning rate rises linearly during warmup before decaying smoothly to $\eta_{\min}$.
 
 ### Project 19: Training GPT on Real Text & Autoregressive Sampling
 
